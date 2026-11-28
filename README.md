@@ -52,17 +52,22 @@ Extract it and install the binary:
 tar -xzf "work-shmirk-$tag-$target.tar.gz"
 mkdir -p ~/.local/bin
 install -m 755 work-shmirk ~/.local/bin/
-work-shmirk --version
 ```
-
-If `~/.local/bin` is not already on your `$PATH`, add it in your shell's rc
-file.
 
 On macOS, an archive downloaded with a browser is quarantined, and the
 quarantine carries over through `tar` and `install`. Gatekeeper then blocks
 the unsigned binary. Clear it with
 `xattr -d com.apple.quarantine ~/.local/bin/work-shmirk`. Downloads with `gh`
 or `curl` are not quarantined.
+
+Check the installed binary runs:
+
+```sh
+~/.local/bin/work-shmirk --version
+```
+
+If `~/.local/bin` is not already on your `$PATH`, add it in your shell's rc
+file.
 
 ### From source
 
@@ -270,7 +275,9 @@ CI gates on the last three, as written, with Rust 1.95.0 on Linux and macOS.
 The toolchain is pinned so that new clippy lints do not fail the build
 unannounced. To move to a newer toolchain, change `RUST_TOOLCHAIN` in
 [`.github/workflows/release.yml`](.github/workflows/release.yml), which is the
-one place it is set, and update the version named here.
+one place it is set, and update the version named here. Nothing pins the
+toolchain locally, so to reproduce the gate exactly, run the commands with
+`cargo +1.95.0`.
 
 ## Releasing
 
@@ -293,7 +300,7 @@ notes. Nothing is published unless every check passes. CI never edits
   bump the version, and re-runs of finished runs, are safe.
 - **Superseded.** Runs on `main` go one at a time, and a queued run is
   cancelled when a newer one queues behind it. If another commit lands on
-  `main` before the run for the new version checks it, that run does nothing.
+  `main` before that run's `plan` job starts, that run does nothing.
   The run for the newer commit releases the version from that commit, if it
   still carries the version; a version bumped again in the meantime is never
   released.
