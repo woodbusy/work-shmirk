@@ -15,10 +15,10 @@ Map for agents: start here, follow pointers. Each doc owns one thing.
 
 ```sh
 cargo build
-cargo test
+cargo test --locked                          # CI gate; toolchain in README "Development"
 cargo test --test new_creates_worktree       # single integration test file
 cargo test -- some_test_name                 # single unit test by name
-cargo clippy --all-targets -- -D warnings
+cargo clippy --all-targets --locked -- -D warnings
 cargo fmt --check
 cargo install --path .                       # install the work-shmirk binary
 ```
