@@ -1,0 +1,511 @@
+# CI and release. The security rules this file follows are load-bearing;
+# see docs/contract.md "Release workflow" before changing them.
+#
+# On pull_request: plan, check and build run against the PR's code as a dry
+# run; publish never runs.
+# On push to main: when Cargo.toml carries a version whose tag or Release is
+# missing or incomplete, check, build, then tag and publish the Release.
+name: release
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.event_name == 'push' && 'release' || format('pr-{0}', github.ref) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # README "Development" mirrors this; bumping it is a deliberate edit.
+  RUST_TOOLCHAIN: "1.95.0"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      release_needed: ${{ steps.decide.outputs.release_needed }}
+      build_sha: ${{ steps.decide.outputs.build_sha }}
+      version: ${{ steps.decide.outputs.version }}
+      tag: ${{ steps.decide.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          RUN_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          shopt -s inherit_errexit
+
+          api_err=$(mktemp)
+          # Prints the response body. Returns 4 on HTTP 404; any other error fails the job.
+          api_get() {
+            local body
+            if body=$(gh api "$1" 2>"$api_err"); then
+              printf '%s' "$body"
+              return 0
+            fi
+            if grep -q 'HTTP 404' "$api_err"; then
+              return 4
+            fi
+            cat "$api_err" >&2
+            exit 1
+          }
+
+          # Follows annotated tags down to the commit a tag ref names.
+          peel_to_commit() {
+            local object_json=$1 object_type object_sha
+            object_type=$(jq -r '.object.type' <<<"$object_json")
+            object_sha=$(jq -r '.object.sha' <<<"$object_json")
+            while [ "$object_type" = tag ]; do
+              object_json=$(api_get "repos/$REPO/git/tags/$object_sha")
+              object_type=$(jq -r '.object.type' <<<"$object_json")
+              object_sha=$(jq -r '.object.sha' <<<"$object_json")
+            done
+            if [ "$object_type" != commit ]; then
+              echo "tag does not point at a commit (type $object_type)" >&2
+              exit 1
+            fi
+            printf '%s' "$object_sha"
+          }
+
+          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')
+          if ! [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Cargo.toml version '$version' is not a plain semver version" >&2
+            exit 1
+          fi
+          tag="v$version"
+          expected_assets=(
+            "work-shmirk-$tag-aarch64-apple-darwin.tar.gz"
+            "work-shmirk-$tag-x86_64-apple-darwin.tar.gz"
+            "work-shmirk-$tag-x86_64-unknown-linux-gnu.tar.gz"
+            "work-shmirk-$tag-sha256sums.txt"
+          )
+
+          release_complete=false
+          release_lookup=0
+          release_json=$(api_get "repos/$REPO/releases/tags/$tag") || release_lookup=$?
+          case "$release_lookup" in 0|4) ;; *) exit 1 ;; esac
+          if [ "$release_lookup" -eq 0 ]; then
+            missing=0
+            for asset_name in "${expected_assets[@]}"; do
+              if ! jq -e --arg name "$asset_name" \
+                  'any(.assets[]; .name == $name and .state == "uploaded")' \
+                  <<<"$release_json" >/dev/null; then
+                missing=$((missing + 1))
+              fi
+            done
+            [ "$missing" -eq 0 ] && release_complete=true
+          fi
+
+          tag_commit=""
+          tag_lookup=0
+          tag_ref_json=$(api_get "repos/$REPO/git/ref/tags/$tag") || tag_lookup=$?
+          case "$tag_lookup" in 0|4) ;; *) exit 1 ;; esac
+          if [ "$tag_lookup" -eq 0 ]; then
+            tag_commit=$(peel_to_commit "$tag_ref_json")
+          fi
+
+          if [ "$release_complete" = true ]; then
+            release_needed=false
+            release_sha=""
+            reason="published Release $tag already carries every asset"
+          elif [ -n "$tag_commit" ]; then
+            compare_status=$(api_get "repos/$REPO/compare/$tag_commit...$RUN_SHA" | jq -r '.status')
+            case "$compare_status" in
+              ahead|identical) ;;
+              *)
+                echo "tag $tag points at $tag_commit, which is not an ancestor of $RUN_SHA ($compare_status)" >&2
+                exit 1
+                ;;
+            esac
+            release_needed=true
+            release_sha=$tag_commit
+            reason="tag $tag exists but its Release is incomplete; completing it from the tagged commit"
+          elif [ "$EVENT_NAME" = pull_request ]; then
+            release_needed=true
+            release_sha=$RUN_SHA
+            reason="tag $tag is absent; merging this would release it"
+          else
+            main_head=$(api_get "repos/$REPO/git/ref/heads/main" | jq -r '.object.sha')
+            if [ "$main_head" != "$RUN_SHA" ]; then
+              release_needed=false
+              release_sha=""
+              reason="tag $tag is absent but $RUN_SHA is superseded on main by $main_head"
+            else
+              release_needed=true
+              release_sha=$RUN_SHA
+              reason="tag $tag is absent; releasing it from $RUN_SHA"
+            fi
+          fi
+
+          # A pull request always checks and builds its own code.
+          if [ "$EVENT_NAME" = pull_request ]; then
+            build_sha=$RUN_SHA
+          else
+            build_sha=$release_sha
+          fi
+
+          {
+            echo "release_needed=$release_needed"
+            echo "build_sha=$build_sha"
+            echo "version=$version"
+            echo "tag=$tag"
+          } >>"$GITHUB_OUTPUT"
+
+          {
+            echo "### Release plan ($EVENT_NAME)"
+            echo
+            echo "| | |"
+            echo "|---|---|"
+            echo "| version | \`$version\` |"
+            echo "| tag | \`$tag\` |"
+            echo "| release_needed | \`$release_needed\` |"
+            echo "| release commit | \`${release_sha:-none}\` |"
+            echo "| build_sha | \`${build_sha:-none}\` |"
+            echo "| reason | $reason |"
+          } >>"$GITHUB_STEP_SUMMARY"
+
+  check:
+    needs: plan
+    if: needs.plan.outputs.release_needed == 'true' || github.event_name == 'pull_request'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.build_sha }}
+          persist-credentials: false
+
+      - name: Assert checkout and version
+        env:
+          BUILD_SHA: ${{ needs.plan.outputs.build_sha }}
+          PLAN_VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          set -euo pipefail
+          head_sha=$(git rev-parse HEAD)
+          if [ "$head_sha" != "$BUILD_SHA" ]; then
+            echo "checked out $head_sha, expected $BUILD_SHA" >&2
+            exit 1
+          fi
+          checkout_version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')
+          if [ "$checkout_version" != "$PLAN_VERSION" ]; then
+            echo "Cargo.toml at $BUILD_SHA is $checkout_version, expected $PLAN_VERSION" >&2
+            exit 1
+          fi
+          echo "HEAD $head_sha, version $checkout_version"
+
+      - name: Install toolchain
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal -c clippy,rustfmt
+          rustup default "$RUST_TOOLCHAIN"
+
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked
+
+  build:
+    needs: [plan, check]
+    if: needs.plan.outputs.release_needed == 'true' || github.event_name == 'pull_request'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-22.04
+            file_pattern: "ELF 64-bit LSB .*x86-64"
+            tar_flags: ""
+          - target: aarch64-apple-darwin
+            os: macos-15
+            file_pattern: "Mach-O 64-bit executable arm64"
+            tar_flags: "--no-mac-metadata"
+          - target: x86_64-apple-darwin
+            os: macos-15
+            file_pattern: "Mach-O 64-bit executable x86_64"
+            tar_flags: "--no-mac-metadata"
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.build_sha }}
+          persist-credentials: false
+
+      - name: Assert checkout
+        env:
+          BUILD_SHA: ${{ needs.plan.outputs.build_sha }}
+        run: |
+          set -euo pipefail
+          head_sha=$(git rev-parse HEAD)
+          if [ "$head_sha" != "$BUILD_SHA" ]; then
+            echo "checked out $head_sha, expected $BUILD_SHA" >&2
+            exit 1
+          fi
+          echo "HEAD $head_sha"
+
+      - name: Install toolchain
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          rustup default "$RUST_TOOLCHAIN"
+          rustup target add --toolchain "$RUST_TOOLCHAIN" "$TARGET"
+
+      - name: Build
+        env:
+          TARGET: ${{ matrix.target }}
+        run: cargo build --release --locked --target "$TARGET"
+
+      - name: Package
+        id: package
+        env:
+          TARGET: ${{ matrix.target }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          FILE_PATTERN: ${{ matrix.file_pattern }}
+          TAR_FLAGS: ${{ matrix.tar_flags }}
+          COPYFILE_DISABLE: "1"
+        run: |
+          set -euo pipefail
+          binary="target/$TARGET/release/work-shmirk"
+          file_description=$(file -b "$binary")
+          echo "$binary: $file_description"
+          if ! grep -Eq "$FILE_PATTERN" <<<"$file_description"; then
+            echo "binary is not $TARGET (expected /$FILE_PATTERN/)" >&2
+            exit 1
+          fi
+
+          archive="work-shmirk-$TAG-$TARGET.tar.gz"
+          read -r -a extra_tar_flags <<<"$TAR_FLAGS"
+          tar ${extra_tar_flags[@]+"${extra_tar_flags[@]}"} -czf "$archive" -C "target/$TARGET/release" work-shmirk
+
+          listing=$(tar -tzf "$archive")
+          echo "$archive contains: $listing"
+          if [ "$listing" != work-shmirk ]; then
+            echo "$archive must contain exactly work-shmirk" >&2
+            exit 1
+          fi
+          echo "archive=$archive" >>"$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.package.outputs.archive }}
+          path: ${{ steps.package.outputs.archive }}
+          if-no-files-found: error
+
+  publish:
+    needs: [plan, build]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.plan.outputs.release_needed == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      REPO: ${{ github.repository }}
+      TAG: ${{ needs.plan.outputs.tag }}
+      BUILD_SHA: ${{ needs.plan.outputs.build_sha }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: work-shmirk-*
+          path: built
+          merge-multiple: true
+
+      # Every step below is idempotent, so a run interrupted at any point is
+      # completed by the next run carrying the same version. Order matters:
+      # tag, then draft Release, then archives, then checksums, then publish.
+      - name: Publish release
+        run: |
+          set -euo pipefail
+          shopt -s inherit_errexit
+
+          api_err=$(mktemp)
+          # Runs gh api, printing the body. Returns 4 on HTTP 404 and 22 on
+          # HTTP 422; any other error fails the job.
+          api() {
+            local body
+            if body=$(gh api "$@" 2>"$api_err"); then
+              printf '%s' "$body"
+              return 0
+            fi
+            if grep -q 'HTTP 404' "$api_err"; then
+              return 4
+            fi
+            if grep -q 'HTTP 422' "$api_err"; then
+              return 22
+            fi
+            cat "$api_err" >&2
+            exit 1
+          }
+
+          peel_to_commit() {
+            local object_json=$1 object_type object_sha
+            object_type=$(jq -r '.object.type' <<<"$object_json")
+            object_sha=$(jq -r '.object.sha' <<<"$object_json")
+            while [ "$object_type" = tag ]; do
+              object_json=$(api "repos/$REPO/git/tags/$object_sha")
+              object_type=$(jq -r '.object.type' <<<"$object_json")
+              object_sha=$(jq -r '.object.sha' <<<"$object_json")
+            done
+            printf '%s' "$object_sha"
+          }
+
+          # Fails unless the remote tag exists and names BUILD_SHA.
+          require_tag_at_build_sha() {
+            local tag_ref_json tag_commit
+            if ! tag_ref_json=$(api "repos/$REPO/git/ref/tags/$TAG"); then
+              echo "tag $TAG is not on the remote" >&2
+              exit 1
+            fi
+            tag_commit=$(peel_to_commit "$tag_ref_json")
+            if [ "$tag_commit" != "$BUILD_SHA" ]; then
+              echo "tag $TAG points at $tag_commit, not $BUILD_SHA; refusing to touch it" >&2
+              exit 1
+            fi
+          }
+
+          archive_names=(
+            "work-shmirk-$TAG-aarch64-apple-darwin.tar.gz"
+            "work-shmirk-$TAG-x86_64-apple-darwin.tar.gz"
+            "work-shmirk-$TAG-x86_64-unknown-linux-gnu.tar.gz"
+          )
+          checksums_name="work-shmirk-$TAG-sha256sums.txt"
+
+          echo "::group::Tag"
+          tag_lookup=0
+          api "repos/$REPO/git/ref/tags/$TAG" >/dev/null || tag_lookup=$?
+          if [ "$tag_lookup" -eq 0 ]; then
+            echo "tag $TAG exists"
+          elif [ "$tag_lookup" -ne 4 ]; then
+            echo "looking up tag $TAG failed" >&2
+            exit 1
+          else
+            create_status=0
+            api --method POST "repos/$REPO/git/refs" \
+              -f "ref=refs/tags/$TAG" -f "sha=$BUILD_SHA" >/dev/null || create_status=$?
+            case "$create_status" in
+              0) echo "created tag $TAG at $BUILD_SHA" ;;
+              22) echo "tag $TAG was created concurrently" ;;
+              *) echo "creating tag $TAG failed" >&2; exit 1 ;;
+            esac
+          fi
+          require_tag_at_build_sha
+          echo "::endgroup::"
+
+          echo "::group::Release"
+          find_release() {
+            api --paginate "repos/$REPO/releases?per_page=100" \
+              | jq -rs --arg tag "$TAG" '[.[][] | select(.tag_name == $tag)] | first | .id // empty'
+          }
+          release_id=$(find_release)
+          if [ -z "$release_id" ]; then
+            # The tag was verified on the remote just above, so this never
+            # creates a tag of its own.
+            release_id=$(api --method POST "repos/$REPO/releases" \
+              -f "tag_name=$TAG" -f "name=$TAG" -F draft=true -F generate_release_notes=true \
+              | jq -r '.id')
+            echo "created draft Release $release_id"
+          else
+            echo "found Release $release_id"
+          fi
+          echo "::endgroup::"
+
+          release_json() { api "repos/$REPO/releases/$release_id"; }
+
+          # Deletes a same-named asset left half-uploaded; prints the id of an
+          # uploaded one, or nothing.
+          settle_asset() {
+            local asset_name=$1 asset_line asset_id asset_state
+            asset_line=$(release_json | jq -r --arg name "$asset_name" \
+              'first(.assets[] | select(.name == $name) | "\(.id) \(.state)") // empty')
+            [ -z "$asset_line" ] && return 0
+            read -r asset_id asset_state <<<"$asset_line"
+            if [ "$asset_state" = uploaded ]; then
+              printf '%s' "$asset_id"
+            else
+              echo "deleting leftover $asset_name ($asset_state)" >&2
+              api --method DELETE "repos/$REPO/releases/assets/$asset_id" >/dev/null
+            fi
+          }
+
+          upload_asset() {
+            local file_path=$1 asset_name=$2 content_type=$3
+            api --method POST -H "Content-Type: $content_type" --input "$file_path" \
+              "https://uploads.github.com/repos/$REPO/releases/$release_id/assets?name=$asset_name" >/dev/null
+            echo "uploaded $asset_name"
+          }
+
+          # Streams straight to the file: a command substitution would strip
+          # trailing newlines and NUL bytes from the asset.
+          download_asset() {
+            if ! gh api -H "Accept: application/octet-stream" "repos/$REPO/releases/assets/$1" >"$2" 2>"$api_err"; then
+              cat "$api_err" >&2
+              exit 1
+            fi
+          }
+
+          echo "::group::Archives"
+          for archive_name in "${archive_names[@]}"; do
+            existing_id=$(settle_asset "$archive_name")
+            if [ -n "$existing_id" ]; then
+              echo "$archive_name already uploaded; keeping it"
+            else
+              upload_asset "built/$archive_name" "$archive_name" application/gzip
+            fi
+          done
+          echo "::endgroup::"
+
+          echo "::group::Checksums"
+          published_dir=$(mktemp -d)
+          for archive_name in "${archive_names[@]}"; do
+            archive_id=$(settle_asset "$archive_name")
+            if [ -z "$archive_id" ]; then
+              echo "$archive_name is not uploaded" >&2
+              exit 1
+            fi
+            download_asset "$archive_id" "$published_dir/$archive_name"
+          done
+          (cd "$published_dir" && sha256sum "${archive_names[@]}") >"$checksums_name"
+          cat "$checksums_name"
+
+          checksums_id=$(settle_asset "$checksums_name")
+          if [ -n "$checksums_id" ]; then
+            download_asset "$checksums_id" "$published_dir/$checksums_name"
+            if cmp -s "$checksums_name" "$published_dir/$checksums_name"; then
+              echo "$checksums_name already uploaded and current"
+            else
+              echo "replacing stale $checksums_name"
+              api --method DELETE "repos/$REPO/releases/assets/$checksums_id" >/dev/null
+              upload_asset "$checksums_name" "$checksums_name" text/plain
+            fi
+          else
+            upload_asset "$checksums_name" "$checksums_name" text/plain
+          fi
+          echo "::endgroup::"
+
+          echo "::group::Publish"
+          release_is_draft=$(release_json | jq -r '.draft')
+          if [ "$release_is_draft" = true ]; then
+            api --method PATCH "repos/$REPO/releases/$release_id" -F draft=false >/dev/null
+            echo "published Release $TAG"
+          else
+            echo "Release $TAG already published"
+          fi
+          echo "::endgroup::"
+
+          release_json | jq -r '"\(.html_url) draft=\(.draft) assets=\([.assets[].name] | join(","))"'
