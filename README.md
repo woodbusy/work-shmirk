@@ -7,56 +7,56 @@ integration.
 
 ### Prebuilt binaries
 
+work-shmirk supports macOS 26 and macOS 27 on Apple Silicon. No other
+platform is supported.
+
 Each [GitHub Release](https://github.com/woodbusy/work-shmirk/releases)
-carries one archive per supported platform and a checksums file. `<tag>` is
-`v` followed by the version, for example `v0.1.0`:
+carries two assets. `<tag>` is `v` followed by the version, for example
+`v0.1.0`:
 
-- `work-shmirk-<tag>-aarch64-apple-darwin.tar.gz`: macOS on Apple Silicon
-- `work-shmirk-<tag>-x86_64-apple-darwin.tar.gz`: macOS on Intel
-- `work-shmirk-<tag>-x86_64-unknown-linux-gnu.tar.gz`: Linux on x86-64
-  (glibc)
-- `work-shmirk-<tag>-sha256sums.txt`: SHA-256 checksums of the three archives
+- `work-shmirk-<tag>-aarch64-apple-darwin.tar.gz`: the binary for macOS on
+  Apple Silicon
+- `work-shmirk-<tag>-sha256sums.txt`: the SHA-256 checksum of that archive
 
-Each archive contains only the `work-shmirk` binary. The binaries are not
+The archive contains only the `work-shmirk` binary. The binary is not
 signed; the checksums file is the integrity check.
 
-In an empty directory, set the release and your platform, then download the
-archive and the checksums file with either `gh` or `curl`:
+In an empty directory, set the release, then download the archive and the
+checksums file with either `gh` or `curl`:
 
 ```sh
 tag=v0.1.0
-target=aarch64-apple-darwin
 
 # with gh
 gh release download "$tag" --repo woodbusy/work-shmirk \
-  --pattern "work-shmirk-$tag-$target.tar.gz" \
+  --pattern "work-shmirk-$tag-aarch64-apple-darwin.tar.gz" \
   --pattern "work-shmirk-$tag-sha256sums.txt"
 
 # or with curl
 base="https://github.com/woodbusy/work-shmirk/releases/download/$tag"
-curl -fLO "$base/work-shmirk-$tag-$target.tar.gz"
+curl -fLO "$base/work-shmirk-$tag-aarch64-apple-darwin.tar.gz"
 curl -fLO "$base/work-shmirk-$tag-sha256sums.txt"
 ```
 
-Verify the archive against the checksums file. Each command prints
-`work-shmirk-<tag>-<target>.tar.gz: OK` and exits non-zero on a mismatch:
+Verify the archive against the checksums file. The command prints
+`work-shmirk-<tag>-aarch64-apple-darwin.tar.gz: OK` and exits non-zero on a
+mismatch:
 
 ```sh
-shasum -a 256 -c --ignore-missing "work-shmirk-$tag-sha256sums.txt"   # macOS
-sha256sum -c --ignore-missing "work-shmirk-$tag-sha256sums.txt"       # Linux
+shasum -a 256 -c --ignore-missing "work-shmirk-$tag-sha256sums.txt"
 ```
 
 Extract it and install the binary:
 
 ```sh
-tar -xzf "work-shmirk-$tag-$target.tar.gz"
+tar -xzf "work-shmirk-$tag-aarch64-apple-darwin.tar.gz"
 mkdir -p ~/.local/bin
 install -m 755 work-shmirk ~/.local/bin/
 ```
 
-On macOS, an archive downloaded with a browser is quarantined, and the
-quarantine carries over through `tar` and `install`. Gatekeeper then blocks
-the unsigned binary. Clear it with
+An archive downloaded with a browser is quarantined, and the quarantine
+carries over through `tar` and `install`. Gatekeeper then blocks the
+unsigned binary. Clear it with
 `xattr -d com.apple.quarantine ~/.local/bin/work-shmirk`. Downloads with `gh`
 or `curl` are not quarantined.
 
@@ -66,8 +66,12 @@ Check the installed binary runs:
 ~/.local/bin/work-shmirk --version
 ```
 
-If `~/.local/bin` is not already on your `$PATH`, add it in your shell's rc
-file.
+If `~/.local/bin` is not already on your `$PATH`, add it for zsh, the macOS
+default shell, then open a new shell:
+
+```sh
+echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc
+```
 
 ### From source
 
@@ -271,7 +275,8 @@ cargo clippy --all-targets --locked -- -D warnings
 cargo fmt --check
 ```
 
-CI gates on the last three, as written, with Rust 1.95.0 on Linux and macOS.
+CI gates on the last three, as written, with Rust 1.95.0 on a GitHub-hosted
+`macos-26` runner.
 The toolchain is pinned so that new clippy lints do not fail the build
 unannounced. To move to a newer toolchain, change `RUST_TOOLCHAIN` in
 [`.github/workflows/release.yml`](.github/workflows/release.yml), which is the
@@ -286,7 +291,8 @@ it. The merge is the approval; there is no other step.
 
 On every push to `main`, the [release workflow](.github/workflows/release.yml)
 reads that version. When tag `v<version>` does not exist yet, it runs the
-checks above on Linux and macOS and builds the three binaries. Then it tags
+checks above on macOS 26 and builds the Apple Silicon binary with a macOS 26.0
+minimum. Then it tags
 the merged commit `v<version>` and publishes a GitHub Release with the assets
 listed under [Prebuilt binaries](#prebuilt-binaries) and generated release
 notes. Nothing is published unless every check passes. CI never edits
