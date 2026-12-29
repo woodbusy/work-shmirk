@@ -5,6 +5,76 @@ integration.
 
 ## Install
 
+### Prebuilt binaries
+
+work-shmirk supports macOS 26 and macOS 27 on Apple Silicon. No other
+platform is supported.
+
+Each [GitHub Release](https://github.com/woodbusy/work-shmirk/releases)
+carries two release assets, besides GitHub's source code archives. `<tag>`
+is `v` followed by the version, for example `v0.1.0`:
+
+- `work-shmirk-<tag>-aarch64-apple-darwin.tar.gz`: the binary for macOS on
+  Apple Silicon
+- `work-shmirk-<tag>-sha256sums.txt`: the SHA-256 checksum of that archive
+
+The archive contains only the `work-shmirk` binary. The binary is not
+signed; the checksums file is the integrity check.
+
+In an empty directory, set the release, then download the archive and the
+checksums file with either `gh` or `curl`:
+
+```sh
+tag=v0.1.0
+
+# with gh
+gh release download "$tag" --repo woodbusy/work-shmirk \
+  --pattern "work-shmirk-$tag-aarch64-apple-darwin.tar.gz" \
+  --pattern "work-shmirk-$tag-sha256sums.txt"
+
+# or with curl
+base="https://github.com/woodbusy/work-shmirk/releases/download/$tag"
+curl -fLO "$base/work-shmirk-$tag-aarch64-apple-darwin.tar.gz"
+curl -fLO "$base/work-shmirk-$tag-sha256sums.txt"
+```
+
+Verify the archive against the checksums file. The command prints
+`work-shmirk-<tag>-aarch64-apple-darwin.tar.gz: OK` and exits non-zero on a
+mismatch:
+
+```sh
+shasum -a 256 -c --ignore-missing "work-shmirk-$tag-sha256sums.txt"
+```
+
+Extract it and install the binary:
+
+```sh
+tar -xzf "work-shmirk-$tag-aarch64-apple-darwin.tar.gz"
+mkdir -p ~/.local/bin
+install -m 755 work-shmirk ~/.local/bin/
+```
+
+An archive downloaded with a browser is quarantined, and the quarantine
+carries over through `tar` and `install`. Gatekeeper then blocks the
+unsigned binary. Clear it with
+`xattr -d com.apple.quarantine ~/.local/bin/work-shmirk`. Downloads with `gh`
+or `curl` are not quarantined.
+
+Check the installed binary runs:
+
+```sh
+~/.local/bin/work-shmirk --version
+```
+
+If `~/.local/bin` is not already on your `$PATH`, add it for zsh, the macOS
+default shell, then open a new shell:
+
+```sh
+echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc
+```
+
+### From source
+
 ```sh
 cargo install --path .
 ```
@@ -200,7 +270,54 @@ also set up.
 
 ```sh
 cargo build
-cargo test
-cargo clippy --all-targets -- -D warnings
+cargo test --locked
+cargo clippy --all-targets --locked -- -D warnings
 cargo fmt --check
 ```
+
+CI gates on the last three, as written, with Rust 1.95.0 on a GitHub-hosted
+`macos-26` runner.
+The toolchain is pinned so that new clippy lints do not fail the build
+unannounced. To move to a newer toolchain, change `RUST_TOOLCHAIN` in
+[`.github/workflows/release.yml`](.github/workflows/release.yml), which is the
+one place it is set, and update the version named here. Nothing pins the
+toolchain locally, so to reproduce the gate exactly, run the commands with
+`cargo +1.95.0`.
+
+## Releasing
+
+To cut a release, bump `version` in `Cargo.toml` in a pull request and merge
+it. The merge is the approval; there is no other step.
+
+On every push to `main`, the [release workflow](.github/workflows/release.yml)
+reads that version. When tag `v<version>` does not exist yet, it runs the
+checks above on macOS 26 and builds the Apple Silicon binary with a macOS 26.0
+minimum. Then it tags
+the merged commit `v<version>` and publishes a GitHub Release with the assets
+listed under [Prebuilt binaries](#prebuilt-binaries) and generated release
+notes. Nothing is published unless every check passes. CI never edits
+`Cargo.toml` or commits to any branch.
+
+- **Preview.** Every pull request runs the same checks and builds against
+  its own code, without publishing. The `plan` job's summary shows whether
+  merging it would release, and which tag.
+- **Already released.** A push whose version already has a complete
+  published Release does nothing and succeeds, so ordinary merges that do not
+  bump the version, and re-runs of finished runs, are safe.
+- **Superseded.** Runs on `main` go one at a time, and a queued run is
+  cancelled when a newer one queues behind it. If another commit lands on
+  `main` before that run's `plan` job starts, that run does nothing.
+  The run for the newer commit releases the version from that commit, if it
+  still carries the version; a version bumped again in the meantime is never
+  released.
+- **Interrupted.** If a run fails or stops after creating the tag, the next
+  run carrying that version, whether a re-run or a later push to `main`,
+  completes the Release from the tagged commit. The tag is never moved.
+  Until it completes, the Release stays a draft that users do not see.
+- **Permissions error.** If publishing fails with a permissions error, look
+  first at the repository's Settings > Actions > General > Workflow
+  permissions, and at any organization policy that limits what the
+  `GITHUB_TOKEN` may be granted. The `publish` job needs `contents: write`.
+
+The workflow's security rules are load-bearing; see
+[docs/contract.md](docs/contract.md#release-workflow) before changing it.
