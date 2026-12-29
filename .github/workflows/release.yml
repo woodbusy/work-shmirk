@@ -22,6 +22,9 @@ concurrency:
 env:
   # README "Development" mirrors this; bumping it is a deliberate edit.
   RUST_TOOLCHAIN: "1.95.0"
+  # The released binary's minimum macOS version (LC_BUILD_VERSION minos).
+  # build sets it and asserts it; README "Install" states the platforms.
+  MACOS_MINIMUM: "26.0"
   CARGO_TERM_COLOR: always
 
 jobs:
@@ -88,8 +91,6 @@ jobs:
           tag="v$version"
           expected_assets=(
             "work-shmirk-$tag-aarch64-apple-darwin.tar.gz"
-            "work-shmirk-$tag-x86_64-apple-darwin.tar.gz"
-            "work-shmirk-$tag-x86_64-unknown-linux-gnu.tar.gz"
             "work-shmirk-$tag-sha256sums.txt"
           )
 
@@ -180,11 +181,8 @@ jobs:
   check:
     needs: plan
     if: needs.plan.outputs.release_needed == 'true' || github.event_name == 'pull_request'
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, macos-15]
-    runs-on: ${{ matrix.os }}
+    # macOS 26 exactly, never the moving "latest" label.
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -222,23 +220,9 @@ jobs:
   build:
     needs: [plan, check]
     if: needs.plan.outputs.release_needed == 'true' || github.event_name == 'pull_request'
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - target: x86_64-unknown-linux-gnu
-            os: ubuntu-22.04
-            file_pattern: "ELF 64-bit LSB .*x86-64"
-            tar_flags: ""
-          - target: aarch64-apple-darwin
-            os: macos-15
-            file_pattern: "Mach-O 64-bit executable arm64"
-            tar_flags: "--no-mac-metadata"
-          - target: x86_64-apple-darwin
-            os: macos-15
-            file_pattern: "Mach-O 64-bit executable x86_64"
-            tar_flags: "--no-mac-metadata"
-    runs-on: ${{ matrix.os }}
+    runs-on: macos-26
+    env:
+      TARGET: aarch64-apple-darwin
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -258,40 +242,57 @@ jobs:
           echo "HEAD $head_sha"
 
       - name: Install toolchain
-        env:
-          TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
           rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
           rustup default "$RUST_TOOLCHAIN"
           rustup target add --toolchain "$RUST_TOOLCHAIN" "$TARGET"
 
+      # The macOS minimum is set by this target-scoped linker flag, never by
+      # MACOSX_DEPLOYMENT_TARGET, because that variable also reaches the host
+      # proc-macro dylibs, which rustc then fails to load. The flag stays off
+      # host units only because of the explicit --target, and a RUSTFLAGS
+      # setting would override it. See docs/contract.md "Release workflow".
       - name: Build
         env:
-          TARGET: ${{ matrix.target }}
+          CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS: -C link-arg=-mmacosx-version-min=${{ env.MACOS_MINIMUM }}
         run: cargo build --release --locked --target "$TARGET"
 
       - name: Package
         id: package
         env:
-          TARGET: ${{ matrix.target }}
           TAG: ${{ needs.plan.outputs.tag }}
-          FILE_PATTERN: ${{ matrix.file_pattern }}
-          TAR_FLAGS: ${{ matrix.tar_flags }}
+          PLAN_VERSION: ${{ needs.plan.outputs.version }}
           COPYFILE_DISABLE: "1"
         run: |
           set -euo pipefail
           binary="target/$TARGET/release/work-shmirk"
+
           file_description=$(file -b "$binary")
           echo "$binary: $file_description"
-          if ! grep -Eq "$FILE_PATTERN" <<<"$file_description"; then
-            echo "binary is not $TARGET (expected /$FILE_PATTERN/)" >&2
+          if ! grep -Eq "^Mach-O 64-bit executable arm64" <<<"$file_description"; then
+            echo "binary is not an arm64 Mach-O executable" >&2
+            exit 1
+          fi
+
+          build_version=$(vtool -show-build "$binary")
+          echo "$build_version"
+          build_platform=$(awk '$1 == "platform" { print $2 }' <<<"$build_version")
+          build_minos=$(awk '$1 == "minos" { print $2 }' <<<"$build_version")
+          if [ "$build_platform" != MACOS ] || [ "$build_minos" != "$MACOS_MINIMUM" ]; then
+            echo "binary declares platform $build_platform minos $build_minos, expected MACOS $MACOS_MINIMUM" >&2
+            exit 1
+          fi
+
+          version_output=$("$binary" --version)
+          echo "$version_output"
+          if [ "$version_output" != "work-shmirk $PLAN_VERSION" ]; then
+            echo "binary reports '$version_output', expected 'work-shmirk $PLAN_VERSION'" >&2
             exit 1
           fi
 
           archive="work-shmirk-$TAG-$TARGET.tar.gz"
-          read -r -a extra_tar_flags <<<"$TAR_FLAGS"
-          tar ${extra_tar_flags[@]+"${extra_tar_flags[@]}"} -czf "$archive" -C "target/$TARGET/release" work-shmirk
+          tar --no-mac-metadata -czf "$archive" -C "target/$TARGET/release" work-shmirk
 
           listing=$(tar -tzf "$archive")
           echo "$archive contains: $listing"
@@ -328,7 +329,7 @@ jobs:
 
       # Every step below is idempotent, so a run interrupted at any point is
       # completed by the next run carrying the same version. Order matters:
-      # tag, then draft Release, then archives, then checksums, then publish.
+      # tag, then draft Release, then archive, then checksums, then publish.
       - name: Publish release
         run: |
           set -euo pipefail
@@ -381,8 +382,6 @@ jobs:
 
           archive_names=(
             "work-shmirk-$TAG-aarch64-apple-darwin.tar.gz"
-            "work-shmirk-$TAG-x86_64-apple-darwin.tar.gz"
-            "work-shmirk-$TAG-x86_64-unknown-linux-gnu.tar.gz"
           )
           checksums_name="work-shmirk-$TAG-sha256sums.txt"
 
@@ -459,7 +458,7 @@ jobs:
             fi
           }
 
-          echo "::group::Archives"
+          echo "::group::Archive"
           for archive_name in "${archive_names[@]}"; do
             existing_id=$(settle_asset "$archive_name")
             if [ -n "$existing_id" ]; then
