@@ -24,7 +24,9 @@ env:
   RUST_TOOLCHAIN: "1.95.0"
   # The released binary's minimum macOS version (LC_BUILD_VERSION minos).
   # build sets it and asserts it. Bump in lockstep with README "Install"
-  # and "Releasing", which state it, and the macos-26 runs-on labels.
+  # and "Releasing", which state it, and with the macos-26 runs-on labels
+  # and the two docs that name that runner: README "Development" and
+  # docs/contract.md "Gated on the released commit".
   MACOS_MINIMUM: "26.0"
   CARGO_TERM_COLOR: always
 
