@@ -11,8 +11,8 @@ work-shmirk supports macOS 26 and macOS 27 on Apple Silicon. No other
 platform is supported.
 
 Each [GitHub Release](https://github.com/woodbusy/work-shmirk/releases)
-carries two assets. `<tag>` is `v` followed by the version, for example
-`v0.1.0`:
+carries two release assets, besides GitHub's source code archives. `<tag>`
+is `v` followed by the version, for example `v0.1.0`:
 
 - `work-shmirk-<tag>-aarch64-apple-darwin.tar.gz`: the binary for macOS on
   Apple Silicon

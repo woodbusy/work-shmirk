@@ -23,7 +23,8 @@ env:
   # README "Development" mirrors this; bumping it is a deliberate edit.
   RUST_TOOLCHAIN: "1.95.0"
   # The released binary's minimum macOS version (LC_BUILD_VERSION minos).
-  # build sets it and asserts it; README "Install" states the platforms.
+  # build sets it and asserts it. Bump in lockstep with README "Install"
+  # and "Releasing", which state it, and the macos-26 runs-on labels.
   MACOS_MINIMUM: "26.0"
   CARGO_TERM_COLOR: always
 
@@ -250,9 +251,10 @@ jobs:
 
       # The macOS minimum is set by this target-scoped linker flag, never by
       # MACOSX_DEPLOYMENT_TARGET, because that variable also reaches the host
-      # proc-macro dylibs, which rustc then fails to load. The flag stays off
-      # host units only because of the explicit --target, and a RUSTFLAGS
-      # setting would override it. See docs/contract.md "Release workflow".
+      # proc-macro dylibs and, with ld 27106.1 at least, makes rustc fail to
+      # load them. The flag stays off host units only because of the explicit
+      # --target, and a RUSTFLAGS setting would override it. See
+      # docs/contract.md "Release workflow".
       - name: Build
         env:
           CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS: -C link-arg=-mmacosx-version-min=${{ env.MACOS_MINIMUM }}
