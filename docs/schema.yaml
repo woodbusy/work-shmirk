@@ -1,0 +1,176 @@
+# Schema for the steering docs: the core tier. repo-docs checks the records
+# against it, and `repo-docs --reference` describes the schema language.
+#
+# Each field's `doc` is the one place its meaning is written down.
+# docs/authoring.md shows these docs in generated sections and adds the
+# judgment calls that don't belong to a single field.
+
+schema_language: 1
+
+settings:
+  validate_prose: [CLAUDE.md]
+  search_prose: ["*.md"]
+
+default_status: active
+live_statuses: &live [planned, active]
+
+definitions:
+  status: &status {type: enum, values: [planned, active, retired, superseded]}
+
+# Optional fields every record type has, in addition to its own.
+common_fields:
+  retired_because:
+    body: Retired because
+    optional: true
+    only_when: {status: retired}
+    doc: Why the record was retired, when no ADR lists it in `retires`
+  superseded_by:
+    type: list
+    optional: true
+    only_when: {status: superseded}
+    min_items: 1
+    items: {type: ref, to: any, target_where: {status: *live}}
+    doc: Records that replace this one, when no ADR lists it in `supersedes`
+
+types:
+  OBJ:
+    name: Objective
+    file: 10-foundations.md
+    fields:
+      statement: {body: main, doc: "What must be true, as a property of the system that someone could check"}
+      why: {body: Why}
+
+  ASM:
+    name: Assumption
+    file: 10-foundations.md
+    fields:
+      statement: {body: main}
+      if_false:
+        body: If false
+        doc: >-
+          The records that break and what has to change if the assumption
+          fails, so the cost of being wrong is visible before anyone builds on
+          it.
+      verification:
+        type: enum
+        values: [assumed, unverified, verified, fixed]
+        doc: >-
+          assumed: taken on trust, not something this project can test.
+          unverified: a factual claim to check before building on it.
+          verified: checked, with how it was checked said in the statement.
+          fixed: a condition the design must work within and the project
+          can't change, such as the platform, which isn't in doubt.
+
+  INV:
+    name: Invariant
+    file: 20-principles.md
+    fields:
+      statement: {body: main, doc: "A testable rule, written as MUST or MUST NOT, that says what must hold and not how"}
+      why: {body: Why}
+      paths:
+        type: list
+        optional: true
+        items: {type: string}
+        doc: >-
+          Path globs of the files the invariant constrains, once code exists.
+          `--applies-to <file>` lists the invariants whose globs match.
+      serves:
+        type: list
+        optional: true
+        items: {type: ref, to: [OBJ]}
+        doc: Objectives this invariant exists to deliver
+      enforced_by:
+        type: list
+        items: {type: string}
+        doc: >-
+          Checks that block a merge when the invariant breaks, such as a test,
+          a lint rule, or a CI job. Empty until one exists.
+
+  ADR:
+    name: Architecture decision record
+    format: document
+    files: decisions/ADR-*.md
+    id_digits: 4
+    sections: [Context, Decision, Alternatives rejected, Tradeoffs and consequences]
+    fields:
+      status:
+        <<: *status
+        doc: >-
+          An ADR is active when it merges. To change a decision, write a new
+          ADR that supersedes this one, and set this one to superseded in the
+          same change.
+      provenance:
+        type: enum
+        values: [original, reconstructed]
+        doc: >-
+          original: written when the decision was made.
+          reconstructed: written up afterwards from existing docs or memory,
+          so the alternatives and reasons may be incomplete.
+      date: {type: date, doc: "When the decision was made, or when it was written up if reconstructed"}
+      derives_from:
+        type: list
+        min_items: 1
+        items: {type: ref, to: any}
+        doc: Records the decision rests on
+      supersedes:
+        type: list
+        optional: true
+        items: {type: ref, to: any, target_where: {status: superseded}}
+        doc: Records, earlier decisions included, that this one replaces, which must have status superseded
+      retires:
+        type: list
+        optional: true
+        items: {type: ref, to: any, target_where: {status: retired}}
+        doc: Records this decision removed, which must have status retired
+
+# Every matching record must be cited from one of `referenced_by`, or set one
+# of its own `or_set` fields.
+coverage:
+  - name: objective-served
+    every: OBJ
+    where: {status: *live}
+    referenced_by: [INV.serves, ADR.derives_from]
+  - name: invariant-used
+    every: INV
+    where: {status: *live}
+    or_set: [serves]
+  - name: superseded-has-successor
+    every: any
+    where: {status: superseded}
+    referenced_by: ADR.supersedes
+    or_set: [superseded_by]
+  - name: retired-has-reason
+    every: any
+    where: {status: retired}
+    referenced_by: ADR.retires
+    or_set: [retired_because]
+
+# Known coverage gaps, each removed when its gap closes.
+waivers: []
+
+# Questions for the semantic review, which looks for records that disagree.
+# Each names the types and fields it needs, so the check fails when a rename
+# leaves a question stale. `--review` prints them, grouped.
+review:
+  Whether records still match their reasons:
+    - needs: [ADR]
+      ask: >-
+        Does each live record that an active ADR's Decision governs still say
+        what the ADR decided?
+    - needs: [ASM.verification, ASM.if_false]
+      ask: >-
+        Does each record that relies on an `unverified` assumption cite it, and
+        does the assumption's **If false** name that record?
+    - ask: >-
+        Where prose cites an ID with a claim about it, such as "contrary to
+        INV-002", does the cited record say that?
+  Whether rules point at the right code:
+    - needs: [INV.paths]
+      ask: >-
+        Do each invariant's `paths` match the files that would have to change
+        to break it, and no others?
+  Whether each record is the right type:
+    - needs: [ASM.verification]
+      ask: >-
+        Is an assumption with `verification: fixed` something the project could
+        choose otherwise?

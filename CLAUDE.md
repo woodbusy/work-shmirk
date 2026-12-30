@@ -42,3 +42,28 @@ The Rust process **never changes its own cwd**. Every module takes paths explici
 - **New subprocess calls go through `*_bin()`.** Route every `claude`/`tmux`/`git`/`personal-issues` invocation through the matching helper so tests can stub it via `WORK_SHMIRK_{CLAUDE,TMUX,GIT,PERSONAL_ISSUES}_BIN`.
 - **Integration tests use `TestEnv`.** `tests/common/mod.rs::TestEnv` builds a tempdir-backed git repo, writes stub `claude`/`tmux`/`personal-issues` scripts, and points the binary at them via `WORK_SHMIRK_{CLAUDE,TMUX,PERSONAL_ISSUES}_BIN`. `TMUX` is unset by default; tests that exercise the tmux flow set it explicitly.
 - **Ship docs with the code change.** When you change behavior covered by the contract or the architecture summary above, update the relevant doc in the same PR.
+
+## Steering docs
+
+The steering docs in `docs/` say what this project is for and the rules its code follows, as records with IDs of the form `<PREFIX>-<NNN>`. Read [docs/authoring.md](docs/authoring.md) before adding or editing a record, and run the `review-steering-docs` skill before merging a change to the records.
+
+| Doc | Owns |
+|-----|------|
+| [docs/10-foundations.md](docs/10-foundations.md) | Purpose, Non-goals, Objectives (OBJ), Assumptions (ASM) |
+| [docs/20-principles.md](docs/20-principles.md) | Invariants (INV) |
+| [docs/decisions/](docs/decisions/README.md) | Architecture decision records (ADR), one per file, and when to write one |
+| [docs/authoring.md](docs/authoring.md) | The record format, the rules for every change, and how to write each record type |
+| [docs/schema.yaml](docs/schema.yaml) | Each record type's fields and their meaning, the coverage rules, and the review questions |
+
+Commands, all run from the repository root by `scripts/repo-docs`, which pins the repo-docs release:
+
+```bash
+scripts/repo-docs                     # check the docs; runs in pre-commit and CI
+scripts/repo-docs --write             # regenerate generated sections, then check
+scripts/repo-docs --index [PREFIX]    # list records with status, title, and location
+scripts/repo-docs --show ID           # a record, what it cites, and what cites it; run before changing one
+scripts/repo-docs --applies-to PATH   # the live invariants that constrain a file; run before changing it
+scripts/repo-docs --refs ID           # records and prose lines that mention an ID
+scripts/repo-docs --next PREFIX       # the ID for a new record
+scripts/repo-docs --reference         # the schema language
+```

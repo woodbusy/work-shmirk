@@ -1,0 +1,6 @@
+#!/bin/sh
+# Runs repo-docs 0.1.1, pinned to the commit it was released from, so uvx
+# runs it from its cache without fetching. To upgrade, replace the commit with
+# the one a newer release tag points to:
+#   git ls-remote --tags ssh://git@github.com/woodbusy/repo-docs
+exec uvx --from "git+ssh://git@github.com/woodbusy/repo-docs@b9006af8cba326be19be7504dc647c2c3e7e4e62" repo-docs "$@"
