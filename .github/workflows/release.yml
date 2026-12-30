@@ -1,5 +1,6 @@
 # CI and release. The security rules this file follows are load-bearing;
-# see docs/contract.md "Release workflow" before changing them.
+# see INV-009 to INV-013 in docs/20-principles.md and ADR-0005 before
+# changing them.
 #
 # On pull_request: plan, check and build run against the PR's code as a dry
 # run; publish never runs.
@@ -26,7 +27,7 @@ env:
   # build sets it and asserts it. Bump in lockstep with README "Install"
   # and "Releasing", which state it, and with the macos-26 runs-on labels
   # and the two docs that name that runner: README "Development" and
-  # docs/contract.md "Gated on the released commit".
+  # INV-011 in docs/20-principles.md.
   MACOS_MINIMUM: "26.0"
   CARGO_TERM_COLOR: always
 
@@ -255,8 +256,7 @@ jobs:
       # MACOSX_DEPLOYMENT_TARGET, because that variable also reaches the host
       # proc-macro dylibs and, with ld 27106.1 at least, makes rustc fail to
       # load them. The flag stays off host units only because of the explicit
-      # --target, and a RUSTFLAGS setting would override it. See
-      # docs/contract.md "Release workflow".
+      # --target, and a RUSTFLAGS setting would override it.
       - name: Build
         env:
           CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS: -C link-arg=-mmacosx-version-min=${{ env.MACOS_MINIMUM }}

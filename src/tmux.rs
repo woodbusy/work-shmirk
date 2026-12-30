@@ -1,13 +1,9 @@
 //! Tmux 3-pane setup for the `new` flow.
 //!
-//! Layout: top-left shell, bottom-left claude, right vim — all cwd'd in the
-//! new worktree. Pane working directories flow through tmux `-c <dir>` (argv),
-//! never through a shell string. The claude binary path is the only
-//! configurable value interpolated into a shell string and is
-//! POSIX-single-quote-escaped. The same applies to the optional 1Password
-//! token reference and the `op` binary path; the token itself is fetched by
-//! the pane's own shell and never passes through this process or tmux argv.
-//! See docs/contract.md for security design and trade-offs.
+//! Layout: top-left shell, bottom-left claude, right vim, all cwd'd in the new
+//! worktree. The design and its trade-offs are in
+//! docs/decisions/ADR-0002-tmux-argv-primitives.md; the rules this module must
+//! keep are INV-006 and INV-007 in docs/20-principles.md.
 
 use anyhow::{bail, Context, Result};
 use std::path::Path;
@@ -164,11 +160,8 @@ pub fn setup_panes(
     }
 
     // Top-left pane: respawn with a fresh shell cwd'd in the worktree.
-    // `-k` kills the existing command (the shell work-shmirk was invoked from)
-    // and starts a new one. The user gets a clean shell prompt; no `cd`
-    // keystrokes appear in shell history. Trade-off: original scrollback is
-    // discarded and the new shell does not inherit the original's in-process
-    // env mutations. See docs/contract.md.
+    // `-k` replaces the shell work-shmirk was invoked from. Scrollback and
+    // in-process env are lost on purpose; see ADR-0002.
     run_tmux(&[
         "respawn-pane",
         "-k",

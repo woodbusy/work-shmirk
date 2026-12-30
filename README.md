@@ -226,8 +226,9 @@ binary validates containment before deleting, but you should still only
 the same way, from the current worktree first; it writes only inside the
 per-worktree link directory and never deletes anything that is not a symlink,
 but the same advice applies. See
-[docs/contract.md](docs/contract.md) for the full trust model and the
-load-bearing behaviors maintainers should preserve.
+[docs/10-foundations.md](docs/10-foundations.md) (ASM-006, ASM-007) for the
+trust model and [docs/20-principles.md](docs/20-principles.md) for the
+security rules maintainers must preserve.
 
 ### 1Password service account token
 
@@ -247,8 +248,9 @@ For testability the binary honors these env vars in all builds:
   (default: `personal-issues`)
 - `WORK_SHMIRK_OP_BIN` — path to the 1Password `op` binary (default: `op`)
 
-These can redirect work-shmirk's subprocess calls — see
-[docs/contract.md](docs/contract.md) for the trust model.
+These can redirect work-shmirk's subprocess calls, so only trust the
+environment you trust; see ASM-006 in
+[docs/10-foundations.md](docs/10-foundations.md).
 
 ## Shell wrapper
 
@@ -320,4 +322,6 @@ notes. Nothing is published unless every check passes. CI never edits
   `GITHUB_TOKEN` may be granted. The `publish` job needs `contents: write`.
 
 The workflow's security rules are load-bearing; see
-[docs/contract.md](docs/contract.md#release-workflow) before changing it.
+[INV-009 to INV-013 in docs/20-principles.md](docs/20-principles.md) and
+[ADR-0005](docs/decisions/ADR-0005-release-from-main-one-idempotent-workflow.md)
+before changing it.
